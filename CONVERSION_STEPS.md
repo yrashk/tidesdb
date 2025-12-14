@@ -64,7 +64,7 @@ Steps are sized to fit within context limits (~200K tokens). Estimates include r
 
 ```
 Phase 1:  Project Setup ............. [x]
-Phase 2:  Foundation ................ [x] [x] [ ] [ ] [ ]
+Phase 2:  Foundation ................ [x] [x] [x] [ ] [ ]
 Phase 3:  Storage ................... [ ] [ ]
 Phase 4:  Index Structures .......... [ ] [ ] [ ]
 Phase 5:  SSTable ................... [ ] [ ] [ ] [ ] [ ]
@@ -156,7 +156,7 @@ Phase 11: Integration & Polish ...... [ ] [ ] [ ] [ ]
 ---
 
 ### Step 2.3: Bloom Filter
-- [ ] **PENDING** | Est. ~15K tokens
+- [x] **DONE** | Est. ~15K tokens
 
 **Task:** Implement bloom filter with sparse encoding.
 

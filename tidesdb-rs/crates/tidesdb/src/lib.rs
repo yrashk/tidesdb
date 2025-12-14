@@ -24,4 +24,5 @@ pub mod db;
 pub use error::{Error, ErrorCode, Result};
 pub use compression::{compress, decompress, CompressionType};
 pub use comparator::Comparator;
+pub use index::BloomFilter;
 pub use db::TidesDb;
