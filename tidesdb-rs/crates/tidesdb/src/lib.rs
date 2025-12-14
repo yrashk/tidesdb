@@ -21,7 +21,7 @@ pub mod column_family;
 pub mod db;
 
 // Re-export main types
-pub use error::{Error, Result};
+pub use error::{Error, ErrorCode, Result};
 pub use compression::CompressionType;
 pub use comparator::Comparator;
 pub use db::TidesDb;
