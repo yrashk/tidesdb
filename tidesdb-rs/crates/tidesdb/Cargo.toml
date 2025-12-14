@@ -1,0 +1,29 @@
+[package]
+name = "tidesdb"
+version = "0.1.0"
+edition = "2021"
+description = "TidesDB - A high-performance LSM-tree key-value storage engine"
+license = "MIT"
+repository = "https://github.com/tidesdb/tidesdb"
+
+[dependencies]
+parking_lot = "0.12"
+crossbeam = "0.8"
+crossbeam-epoch = "0.9"
+bytes = "1.5"
+thiserror = "1.0"
+snap = "1.1"
+lz4 = "1.24"
+zstd = "0.13"
+xxhash-rust = { version = "0.8", features = ["xxh64"] }
+configparser = "3.0"
+rand = "0.8"
+
+[dev-dependencies]
+criterion = "0.5"
+tempfile = "3.10"
+proptest = "1.4"
+
+[[bench]]
+name = "benchmark"
+harness = false

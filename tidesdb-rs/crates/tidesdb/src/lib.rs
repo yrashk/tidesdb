@@ -1,0 +1,27 @@
+//! TidesDB - A high-performance LSM-tree key-value storage engine
+//!
+//! This is a Rust port of the TidesDB C implementation, preserving
+//! architectural decisions, performance characteristics, and binary compatibility.
+
+pub mod error;
+pub mod compression;
+pub mod comparator;
+pub mod queue;
+
+pub mod block;
+pub mod cache;
+pub mod memtable;
+pub mod index;
+pub mod sstable;
+pub mod wal;
+pub mod txn;
+pub mod compaction;
+
+pub mod column_family;
+pub mod db;
+
+// Re-export main types
+pub use error::{Error, Result};
+pub use compression::CompressionType;
+pub use comparator::Comparator;
+pub use db::TidesDb;

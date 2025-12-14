@@ -63,7 +63,7 @@ Steps are sized to fit within context limits (~200K tokens). Estimates include r
 ## Progress Tracker
 
 ```
-Phase 1:  Project Setup ............. [ ]
+Phase 1:  Project Setup ............. [x]
 Phase 2:  Foundation ................ [ ] [ ] [ ] [ ] [ ]
 Phase 3:  Storage ................... [ ] [ ]
 Phase 4:  Index Structures .......... [ ] [ ] [ ]
@@ -81,7 +81,7 @@ Phase 11: Integration & Polish ...... [ ] [ ] [ ] [ ]
 ## PHASE 1: PROJECT SETUP
 
 ### Step 1.1: Initialize Rust Workspace
-- [ ] **PENDING** | Est. ~12K tokens
+- [x] **DONE** | Est. ~12K tokens
 
 **Task:** Create the Rust workspace structure and Cargo.toml files.
 
