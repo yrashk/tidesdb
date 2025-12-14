@@ -64,7 +64,7 @@ Steps are sized to fit within context limits (~200K tokens). Estimates include r
 
 ```
 Phase 1:  Project Setup ............. [x]
-Phase 2:  Foundation ................ [x] [ ] [ ] [ ] [ ]
+Phase 2:  Foundation ................ [x] [x] [ ] [ ] [ ]
 Phase 3:  Storage ................... [ ] [ ]
 Phase 4:  Index Structures .......... [ ] [ ] [ ]
 Phase 5:  SSTable ................... [ ] [ ] [ ] [ ] [ ]
@@ -131,7 +131,7 @@ Phase 11: Integration & Polish ...... [ ] [ ] [ ] [ ]
 ---
 
 ### Step 2.2: Compression Module
-- [ ] **PENDING** | Est. ~8K tokens
+- [x] **DONE** | Est. ~8K tokens
 
 **Task:** Implement compression wrappers.
 
