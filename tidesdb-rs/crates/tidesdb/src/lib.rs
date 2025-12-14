@@ -23,7 +23,10 @@ pub mod db;
 // Re-export main types
 pub use error::{Error, ErrorCode, Result};
 pub use compression::{compress, decompress, CompressionType};
-pub use comparator::Comparator;
+pub use comparator::{
+    Comparator, ComparatorRegistry, CompareFn,
+    memcmp, lexicographic, uint64, int64, reverse_memcmp, case_insensitive,
+};
 pub use queue::Queue;
 pub use index::BloomFilter;
 pub use db::TidesDb;
