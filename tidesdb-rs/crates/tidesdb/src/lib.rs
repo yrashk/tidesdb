@@ -29,4 +29,5 @@ pub use comparator::{
 };
 pub use queue::Queue;
 pub use index::BloomFilter;
+pub use block::{Block, BlockCursor, BlockManager, SyncMode};
 pub use db::TidesDb;

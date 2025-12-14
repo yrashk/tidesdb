@@ -65,7 +65,7 @@ Steps are sized to fit within context limits (~200K tokens). Estimates include r
 ```
 Phase 1:  Project Setup ............. [x]
 Phase 2:  Foundation ................ [x] [x] [x] [x] [x]
-Phase 3:  Storage ................... [ ] [ ]
+Phase 3:  Storage ................... [x] [ ]
 Phase 4:  Index Structures .......... [ ] [ ] [ ]
 Phase 5:  SSTable ................... [ ] [ ] [ ] [ ] [ ]
 Phase 6:  WAL & Recovery ............ [ ] [ ]
@@ -233,7 +233,7 @@ Phase 11: Integration & Polish ...... [ ] [ ] [ ] [ ]
 ## PHASE 3: STORAGE LAYER
 
 ### Step 3.1: Block Manager
-- [ ] **PENDING** | Est. ~50K tokens
+- [x] **DONE** | Est. ~50K tokens
 
 **Task:** Implement block-based file I/O.
 
