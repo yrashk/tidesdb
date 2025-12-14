@@ -67,7 +67,7 @@ Phase 1:  Project Setup ............. [x]
 Phase 2:  Foundation ................ [x] [x] [x] [x] [x]
 Phase 3:  Storage ................... [x] [x]
 Phase 4:  Index Structures .......... [x] [x] [x]
-Phase 5:  SSTable ................... [ ] [ ] [ ] [ ] [ ]
+Phase 5:  SSTable ................... [x] [ ] [ ] [ ] [ ]
 Phase 6:  WAL & Recovery ............ [ ] [ ]
 Phase 7:  Transactions .............. [ ] [ ] [ ] [ ]
 Phase 8:  Compaction ................ [ ] [ ] [ ]
@@ -370,7 +370,7 @@ Phase 11: Integration & Polish ...... [ ] [ ] [ ] [ ]
 ## PHASE 5: SSTABLE LAYER
 
 ### Step 5.1a: SSTable Data Structures
-- [ ] **PENDING** | Est. ~25K tokens
+- [x] **DONE** | Est. ~25K tokens
 
 **Task:** Define SSTable structs and binary formats.
 
