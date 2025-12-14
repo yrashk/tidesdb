@@ -66,7 +66,7 @@ Steps are sized to fit within context limits (~200K tokens). Estimates include r
 Phase 1:  Project Setup ............. [x]
 Phase 2:  Foundation ................ [x] [x] [x] [x] [x]
 Phase 3:  Storage ................... [x] [x]
-Phase 4:  Index Structures .......... [x] [x] [ ]
+Phase 4:  Index Structures .......... [x] [x] [x]
 Phase 5:  SSTable ................... [ ] [ ] [ ] [ ] [ ]
 Phase 6:  WAL & Recovery ............ [ ] [ ]
 Phase 7:  Transactions .............. [ ] [ ] [ ] [ ]
@@ -340,7 +340,7 @@ Phase 11: Integration & Polish ...... [ ] [ ] [ ] [ ]
 ---
 
 ### Step 4.2: Succinct Trie
-- [ ] **PENDING** | Est. ~45K tokens
+- [x] **DONE** | Est. ~45K tokens
 
 **Task:** Implement LOUDS-encoded succinct trie.
 

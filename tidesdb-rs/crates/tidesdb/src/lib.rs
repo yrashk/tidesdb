@@ -28,6 +28,6 @@ pub use comparator::{
     memcmp, lexicographic, uint64, int64, reverse_memcmp, case_insensitive,
 };
 pub use queue::Queue;
-pub use index::BloomFilter;
+pub use index::{BloomFilter, SuccinctTrie, SuccinctTrieBuilder};
 pub use block::{Block, BlockCursor, BlockManager, SyncMode};
 pub use db::TidesDb;
