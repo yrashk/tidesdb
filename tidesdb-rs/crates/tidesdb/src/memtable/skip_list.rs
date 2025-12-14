@@ -157,7 +157,7 @@ impl Node {
     }
 
     /// Creates a new data node.
-    fn new(level: usize, key: &[u8], value: Option<&[u8]>, ttl: i64, deleted: bool) -> Self {
+    fn new(level: usize, key: &[u8], value: Option<&[u8]>, ttl: i64, deleted: bool, seq: u64) -> Self {
         // Data nodes have forward and backward pointers for their level
         let total_pointers = (level + 1) * 2;
         let mut forward = Vec::with_capacity(total_pointers);
@@ -167,7 +167,7 @@ impl Node {
 
         // Create initial version
         let initial_version = if value.is_some() || deleted {
-            Atomic::new(Version::new(value, ttl, deleted, 0))
+            Atomic::new(Version::new(value, ttl, deleted, seq))
         } else {
             Atomic::null()
         };
@@ -488,7 +488,7 @@ impl SkipList {
             }
 
             // Create new node
-            let new_node = Owned::new(Node::new(new_level, key, value, ttl, deleted));
+            let new_node = Owned::new(Node::new(new_level, key, value, ttl, deleted, seq));
             let new_node_ptr = new_node.into_shared(&guard);
 
             // Insert at each level
@@ -998,6 +998,407 @@ unsafe impl Send for SkipList {}
 unsafe impl Sync for SkipList {}
 
 // ============================================================================
+// Skip List Iterator (Cursor)
+// ============================================================================
+
+/// A cursor for iterating through a skip list.
+///
+/// The cursor maintains a position within the skip list and allows
+/// forward and backward iteration. It supports seeking to specific keys.
+///
+/// # Example
+///
+/// ```
+/// use tidesdb::memtable::skip_list::{SkipList, SkipListIter};
+/// use tidesdb::comparator::Comparator;
+///
+/// let list = SkipList::new(16, 0.5, Comparator::default());
+/// list.put(b"key1", b"value1", 0).unwrap();
+/// list.put(b"key2", b"value2", 0).unwrap();
+///
+/// let mut iter = SkipListIter::new(&list);
+/// while iter.valid() {
+///     println!("key: {:?}", iter.key());
+///     iter.next();
+/// }
+/// ```
+pub struct SkipListIter<'a> {
+    /// Reference to the skip list
+    list: &'a SkipList,
+    /// Current position (node pointer)
+    current: Shared<'static, Node>,
+    /// Epoch guard for memory safety
+    _guard: Guard,
+}
+
+impl<'a> SkipListIter<'a> {
+    /// Creates a new iterator positioned at the first element.
+    pub fn new(list: &'a SkipList) -> Self {
+        let guard = epoch::pin();
+        let current = {
+            let header = list.header.load(AtomicOrdering::Acquire, &guard);
+            unsafe { header.deref().load_forward(0, &guard) }
+        };
+
+        // Extend guard lifetime - safe because we keep the reference to the list
+        // and the guard prevents memory reclamation while we hold it
+        let current: Shared<'static, Node> = unsafe { std::mem::transmute(current) };
+        let guard: Guard = unsafe { std::mem::transmute(guard) };
+
+        Self {
+            list,
+            current,
+            _guard: guard,
+        }
+    }
+
+    /// Returns true if the cursor is at a valid position (not at sentinel).
+    pub fn valid(&self) -> bool {
+        if self.current.is_null() {
+            return false;
+        }
+        unsafe {
+            let node = self.current.deref();
+            !node.is_sentinel()
+        }
+    }
+
+    /// Moves the cursor to the next entry.
+    ///
+    /// Returns true if successful, false if already at end.
+    pub fn next(&mut self) -> bool {
+        if self.current.is_null() {
+            return false;
+        }
+
+        let guard = epoch::pin();
+        let tail = self.list.tail.load(AtomicOrdering::Acquire, &guard);
+
+        unsafe {
+            if self.current.as_raw() == tail.as_raw() {
+                return false;
+            }
+
+            let next = self.current.deref().load_forward(0, &guard);
+            self.current = std::mem::transmute(next);
+
+            !next.is_null() && next.as_raw() != tail.as_raw()
+        }
+    }
+
+    /// Moves the cursor to the previous entry.
+    ///
+    /// Returns true if successful, false if already at start.
+    pub fn prev(&mut self) -> bool {
+        if self.current.is_null() {
+            return false;
+        }
+
+        let guard = epoch::pin();
+        let header = self.list.header.load(AtomicOrdering::Acquire, &guard);
+
+        unsafe {
+            if self.current.as_raw() == header.as_raw() {
+                return false;
+            }
+
+            let prev = self.current.deref().load_backward(0, &guard);
+            if prev.is_null() || prev.as_raw() == header.as_raw() {
+                return false;
+            }
+
+            self.current = std::mem::transmute(prev);
+            true
+        }
+    }
+
+    /// Moves the cursor to the first entry.
+    ///
+    /// Returns true if successful, false if list is empty.
+    pub fn goto_first(&mut self) -> bool {
+        let guard = epoch::pin();
+        let header = self.list.header.load(AtomicOrdering::Acquire, &guard);
+
+        unsafe {
+            let first = header.deref().load_forward(0, &guard);
+            if first.is_null() {
+                return false;
+            }
+
+            let first_ref = first.deref();
+            if first_ref.is_sentinel() {
+                return false;
+            }
+
+            self.current = std::mem::transmute(first);
+            true
+        }
+    }
+
+    /// Moves the cursor to the last entry.
+    ///
+    /// Returns true if successful, false if list is empty.
+    pub fn goto_last(&mut self) -> bool {
+        let guard = epoch::pin();
+        let header = self.list.header.load(AtomicOrdering::Acquire, &guard);
+
+        unsafe {
+            let mut current = header.deref().load_forward(0, &guard);
+            if current.is_null() || current.deref().is_sentinel() {
+                return false;
+            }
+
+            // Traverse forward to find last non-sentinel node
+            let mut last = current;
+            while !current.is_null() {
+                let current_ref = current.deref();
+                if current_ref.is_sentinel() {
+                    break;
+                }
+                last = current;
+                current = current_ref.load_forward(0, &guard);
+            }
+
+            self.current = std::mem::transmute(last);
+            true
+        }
+    }
+
+    /// Returns true if there's a next entry after current position.
+    pub fn has_next(&self) -> bool {
+        if !self.valid() {
+            return false;
+        }
+
+        let guard = epoch::pin();
+        let tail = self.list.tail.load(AtomicOrdering::Acquire, &guard);
+
+        unsafe {
+            let next = self.current.deref().load_forward(0, &guard);
+            !next.is_null() && next.as_raw() != tail.as_raw()
+        }
+    }
+
+    /// Returns true if there's a previous entry before current position.
+    pub fn has_prev(&self) -> bool {
+        if !self.valid() {
+            return false;
+        }
+
+        let guard = epoch::pin();
+        let header = self.list.header.load(AtomicOrdering::Acquire, &guard);
+
+        unsafe {
+            let first = header.deref().load_forward(0, &guard);
+            // Has prev if we're not at the first element
+            self.current.as_raw() != first.as_raw()
+        }
+    }
+
+    /// Seeks to the first key >= target.
+    ///
+    /// After seek, cursor is positioned at the predecessor of the target key.
+    /// Call `next()` to get to the actual target or first key >= target.
+    pub fn seek(&mut self, key: &[u8]) -> bool {
+        if key.is_empty() {
+            return false;
+        }
+
+        let guard = epoch::pin();
+        let header = self.list.header.load(AtomicOrdering::Acquire, &guard);
+
+        unsafe {
+            let mut current = header;
+            let current_level = self.list.level.load(AtomicOrdering::Acquire);
+
+            // Search for the node before the target key
+            for i in (0..=current_level as usize).rev() {
+                loop {
+                    let next = current.deref().load_forward(i, &guard);
+                    if next.is_null() {
+                        break;
+                    }
+                    let next_ref = next.deref();
+                    if next_ref.is_sentinel() {
+                        break;
+                    }
+
+                    let cmp = self.list.compare_keys(next_ref.key().unwrap(), key);
+                    if cmp != Ordering::Less {
+                        break; // stop before target or equal
+                    }
+                    current = next;
+                }
+            }
+
+            // Position cursor at the node before target
+            self.current = std::mem::transmute(current);
+            true
+        }
+    }
+
+    /// Seeks to the last key <= target.
+    ///
+    /// After seek, cursor is positioned at the target key or the last key
+    /// that is less than the target.
+    pub fn seek_for_prev(&mut self, key: &[u8]) -> bool {
+        if key.is_empty() {
+            return false;
+        }
+
+        let guard = epoch::pin();
+        let header = self.list.header.load(AtomicOrdering::Acquire, &guard);
+
+        unsafe {
+            let mut current = header;
+            let current_level = self.list.level.load(AtomicOrdering::Acquire);
+
+            // Search for the last node with key <= target
+            for i in (0..=current_level as usize).rev() {
+                loop {
+                    let next = current.deref().load_forward(i, &guard);
+                    if next.is_null() {
+                        break;
+                    }
+                    let next_ref = next.deref();
+                    if next_ref.is_sentinel() {
+                        break;
+                    }
+
+                    let cmp = self.list.compare_keys(next_ref.key().unwrap(), key);
+                    if cmp == Ordering::Greater {
+                        break; // stop when key > target
+                    }
+                    current = next;
+                }
+            }
+
+            // If current is still header (sentinel), no key <= target exists
+            self.current = std::mem::transmute(current);
+            !current.deref().is_sentinel()
+        }
+    }
+
+    /// Returns the key at the current position.
+    pub fn key(&self) -> Option<&[u8]> {
+        if !self.valid() {
+            return None;
+        }
+        unsafe { self.current.deref().key() }
+    }
+
+    /// Returns the value at the current position (latest version).
+    pub fn value(&self) -> Option<Vec<u8>> {
+        if !self.valid() {
+            return None;
+        }
+
+        let guard = epoch::pin();
+        unsafe {
+            let node = self.current.deref();
+            let version = node.versions.load(AtomicOrdering::Acquire, &guard);
+            if version.is_null() {
+                return None;
+            }
+
+            let version_ref = version.deref();
+            version_ref.value().map(|v| v.to_vec())
+        }
+    }
+
+    /// Gets the key, value, TTL, and deleted flag at the current position.
+    ///
+    /// Returns `(key, value, ttl, deleted)` or `None` if not at a valid position.
+    pub fn get(&self) -> Option<(Vec<u8>, Option<Vec<u8>>, i64, bool)> {
+        if !self.valid() {
+            return None;
+        }
+
+        let guard = epoch::pin();
+        unsafe {
+            let node = self.current.deref();
+            let key = node.key()?.to_vec();
+
+            let version = node.versions.load(AtomicOrdering::Acquire, &guard);
+            if version.is_null() {
+                return Some((key, None, 0, false));
+            }
+
+            let version_ref = version.deref();
+            let ttl = version_ref.ttl();
+
+            // Check TTL expiration
+            if version_ref.is_expired() {
+                return Some((key, None, ttl, true));
+            }
+
+            // Check if deleted
+            if version_ref.is_deleted() {
+                return Some((key, None, ttl, true));
+            }
+
+            let value = version_ref.value().map(|v| v.to_vec());
+            Some((key, value, ttl, false))
+        }
+    }
+
+    /// Gets the key, value, TTL, deleted flag, and sequence number at current position.
+    ///
+    /// Returns `(key, value, ttl, deleted, seq)` or `None` if not at a valid position.
+    pub fn get_with_seq(&self) -> Option<(Vec<u8>, Option<Vec<u8>>, i64, bool, u64)> {
+        if !self.valid() {
+            return None;
+        }
+
+        let guard = epoch::pin();
+        unsafe {
+            let node = self.current.deref();
+            let key = node.key()?.to_vec();
+
+            let version = node.versions.load(AtomicOrdering::Acquire, &guard);
+            if version.is_null() {
+                return Some((key, None, 0, false, 0));
+            }
+
+            let version_ref = version.deref();
+            let ttl = version_ref.ttl();
+            let seq = version_ref.seq();
+
+            // Check TTL expiration
+            if version_ref.is_expired() {
+                return Some((key, None, ttl, true, seq));
+            }
+
+            // Check if deleted
+            if version_ref.is_deleted() {
+                return Some((key, None, ttl, true, seq));
+            }
+
+            let value = version_ref.value().map(|v| v.to_vec());
+            Some((key, value, ttl, false, seq))
+        }
+    }
+
+    /// Checks if cursor is at the start position.
+    pub fn at_start(&self) -> bool {
+        let guard = epoch::pin();
+        let header = self.list.header.load(AtomicOrdering::Acquire, &guard);
+
+        unsafe {
+            let first = header.deref().load_forward(0, &guard);
+            self.current.as_raw() == first.as_raw()
+        }
+    }
+
+    /// Checks if cursor is at the end position (tail sentinel).
+    pub fn at_end(&self) -> bool {
+        let guard = epoch::pin();
+        let tail = self.list.tail.load(AtomicOrdering::Acquire, &guard);
+        self.current.as_raw() == tail.as_raw()
+    }
+}
+
+// ============================================================================
 // Tests
 // ============================================================================
 
@@ -1277,5 +1678,511 @@ mod tests {
         for handle in handles {
             handle.join().unwrap();
         }
+    }
+
+    // ========================================================================
+    // Iterator Tests
+    // ========================================================================
+
+    #[test]
+    fn test_iter_basic() {
+        let list = new_test_list();
+
+        list.put(b"key1", b"value1", 0).unwrap();
+        list.put(b"key2", b"value2", 0).unwrap();
+        list.put(b"key3", b"value3", 0).unwrap();
+
+        let mut iter = SkipListIter::new(&list);
+        assert!(iter.valid());
+
+        // Should iterate in sorted order
+        assert_eq!(iter.key(), Some(b"key1".as_ref()));
+        assert!(iter.next());
+        assert_eq!(iter.key(), Some(b"key2".as_ref()));
+        assert!(iter.next());
+        assert_eq!(iter.key(), Some(b"key3".as_ref()));
+        assert!(!iter.next()); // No more elements
+    }
+
+    #[test]
+    fn test_iter_empty_list() {
+        let list = new_test_list();
+
+        let iter = SkipListIter::new(&list);
+        assert!(!iter.valid());
+        assert!(!iter.has_next());
+    }
+
+    #[test]
+    fn test_iter_goto_first_last() {
+        let list = new_test_list();
+
+        list.put(b"aaa", b"1", 0).unwrap();
+        list.put(b"bbb", b"2", 0).unwrap();
+        list.put(b"ccc", b"3", 0).unwrap();
+
+        let mut iter = SkipListIter::new(&list);
+
+        // Go to last
+        assert!(iter.goto_last());
+        assert_eq!(iter.key(), Some(b"ccc".as_ref()));
+        assert!(!iter.has_next());
+        assert!(iter.has_prev());
+
+        // Go to first
+        assert!(iter.goto_first());
+        assert_eq!(iter.key(), Some(b"aaa".as_ref()));
+        assert!(!iter.has_prev());
+        assert!(iter.has_next());
+    }
+
+    #[test]
+    fn test_iter_prev() {
+        let list = new_test_list();
+
+        list.put(b"key1", b"value1", 0).unwrap();
+        list.put(b"key2", b"value2", 0).unwrap();
+        list.put(b"key3", b"value3", 0).unwrap();
+
+        let mut iter = SkipListIter::new(&list);
+        assert!(iter.goto_last());
+        assert_eq!(iter.key(), Some(b"key3".as_ref()));
+
+        assert!(iter.prev());
+        assert_eq!(iter.key(), Some(b"key2".as_ref()));
+
+        assert!(iter.prev());
+        assert_eq!(iter.key(), Some(b"key1".as_ref()));
+
+        assert!(!iter.prev()); // At start
+    }
+
+    #[test]
+    fn test_iter_seek() {
+        let list = new_test_list();
+
+        // Insert keys 00, 10, 20, ..., 90
+        for i in (0..=90).step_by(10) {
+            let key = format!("key_{:02}", i);
+            let value = format!("value_{:02}", i);
+            list.put(key.as_bytes(), value.as_bytes(), 0).unwrap();
+        }
+
+        let mut iter = SkipListIter::new(&list);
+
+        // Seek to exact key "key_50"
+        assert!(iter.seek(b"key_50"));
+        assert!(iter.next()); // Move to >= target
+        assert_eq!(iter.key(), Some(b"key_50".as_ref()));
+
+        // Seek to non-existent key "key_55" (should find next: key_60)
+        assert!(iter.seek(b"key_55"));
+        assert!(iter.next());
+        assert_eq!(iter.key(), Some(b"key_60".as_ref()));
+
+        // Seek to key before all keys
+        assert!(iter.seek(b"key_"));
+        assert!(iter.next());
+        assert_eq!(iter.key(), Some(b"key_00".as_ref()));
+    }
+
+    #[test]
+    fn test_iter_seek_for_prev() {
+        let list = new_test_list();
+
+        // Insert keys 00, 10, 20, ..., 90
+        for i in (0..=90).step_by(10) {
+            let key = format!("key_{:02}", i);
+            let value = format!("value_{:02}", i);
+            list.put(key.as_bytes(), value.as_bytes(), 0).unwrap();
+        }
+
+        let mut iter = SkipListIter::new(&list);
+
+        // Seek for prev to exact key "key_50"
+        assert!(iter.seek_for_prev(b"key_50"));
+        assert_eq!(iter.key(), Some(b"key_50".as_ref()));
+
+        // Seek for prev to non-existent key "key_55" (should find key_50)
+        assert!(iter.seek_for_prev(b"key_55"));
+        assert_eq!(iter.key(), Some(b"key_50".as_ref()));
+
+        // Seek for prev to key after all keys
+        assert!(iter.seek_for_prev(b"key_99"));
+        assert_eq!(iter.key(), Some(b"key_90".as_ref()));
+    }
+
+    #[test]
+    fn test_iter_get() {
+        let list = new_test_list();
+
+        list.put(b"key", b"value", 0).unwrap();
+
+        let iter = SkipListIter::new(&list);
+        let (key, value, ttl, deleted) = iter.get().unwrap();
+
+        assert_eq!(key, b"key".to_vec());
+        assert_eq!(value, Some(b"value".to_vec()));
+        assert_eq!(ttl, 0);
+        assert!(!deleted);
+    }
+
+    #[test]
+    fn test_iter_get_with_deletes() {
+        let list = new_test_list();
+
+        list.put(b"key1", b"value1", 0).unwrap();
+        list.put(b"key2", b"value2", 0).unwrap();
+        list.put(b"key3", b"value3", 0).unwrap();
+        list.delete(b"key2").unwrap();
+
+        let mut iter = SkipListIter::new(&list);
+
+        // key1: not deleted
+        let (key, value, _ttl, deleted) = iter.get().unwrap();
+        assert_eq!(key, b"key1".to_vec());
+        assert_eq!(value, Some(b"value1".to_vec()));
+        assert!(!deleted);
+
+        // key2: deleted
+        iter.next();
+        let (key, value, _ttl, deleted) = iter.get().unwrap();
+        assert_eq!(key, b"key2".to_vec());
+        assert!(value.is_none());
+        assert!(deleted);
+
+        // key3: not deleted
+        iter.next();
+        let (key, value, _ttl, deleted) = iter.get().unwrap();
+        assert_eq!(key, b"key3".to_vec());
+        assert_eq!(value, Some(b"value3".to_vec()));
+        assert!(!deleted);
+    }
+
+    #[test]
+    fn test_iter_count_with_deletes() {
+        let list = new_test_list();
+
+        // Insert 50 keys
+        for i in 0..50 {
+            let key = format!("key_{:03}", i);
+            let value = format!("value_{}", i);
+            list.put(key.as_bytes(), value.as_bytes(), 0).unwrap();
+        }
+
+        // Delete keys 10-19
+        for i in 10..20 {
+            let key = format!("key_{:03}", i);
+            list.delete(key.as_bytes()).unwrap();
+        }
+
+        // Iterate and count
+        let mut iter = SkipListIter::new(&list);
+        let mut total_count = 0;
+        let mut deleted_count = 0;
+        let mut active_count = 0;
+
+        while iter.valid() {
+            let (_, _, _, deleted) = iter.get().unwrap();
+            total_count += 1;
+            if deleted {
+                deleted_count += 1;
+            } else {
+                active_count += 1;
+            }
+            iter.next();
+        }
+
+        assert_eq!(total_count, 50);
+        assert_eq!(deleted_count, 10);
+        assert_eq!(active_count, 40);
+    }
+
+    #[test]
+    fn test_iter_at_start_end() {
+        let list = new_test_list();
+
+        list.put(b"key1", b"value1", 0).unwrap();
+        list.put(b"key2", b"value2", 0).unwrap();
+
+        let mut iter = SkipListIter::new(&list);
+
+        // At start
+        assert!(iter.at_start());
+        assert!(!iter.at_end());
+
+        // Move to end
+        iter.next();
+        assert!(!iter.at_start());
+        assert!(!iter.at_end());
+
+        iter.next();
+        assert!(iter.at_end());
+    }
+
+    // ========================================================================
+    // Concurrent Write Tests
+    // ========================================================================
+
+    #[test]
+    fn test_concurrent_read_write() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let list = Arc::new(new_test_list());
+
+        // Pre-populate
+        for i in 0..10 {
+            let key = format!("key{}", i);
+            let value = format!("initial_value{}", i);
+            list.put(key.as_bytes(), value.as_bytes(), 0).unwrap();
+        }
+
+        let num_readers = 4;
+        let num_writers = 2;
+        let ops_per_thread = 1000;
+
+        let mut handles = vec![];
+
+        // Spawn readers
+        for _ in 0..num_readers {
+            let list_clone = Arc::clone(&list);
+            handles.push(thread::spawn(move || {
+                let mut reads = 0;
+                for _ in 0..ops_per_thread {
+                    for i in 0..10 {
+                        let key = format!("key{}", i);
+                        if list_clone.get(key.as_bytes()).is_ok() {
+                            reads += 1;
+                        }
+                    }
+                }
+                reads
+            }));
+        }
+
+        // Spawn writers
+        for t in 0..num_writers {
+            let list_clone = Arc::clone(&list);
+            handles.push(thread::spawn(move || {
+                let mut writes = 0;
+                for i in 0..ops_per_thread {
+                    let key = format!("key{}", i % 10);
+                    let value = format!("thread{}_value{}", t, i);
+                    if list_clone.put(key.as_bytes(), value.as_bytes(), 0).is_ok() {
+                        writes += 1;
+                    }
+                }
+                writes
+            }));
+        }
+
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+
+        // Verify reads completed
+        let total_reads: i32 = results[..num_readers].iter().sum();
+        assert_eq!(total_reads, (num_readers as i32) * ops_per_thread * 10);
+
+        // Verify writes completed
+        let total_writes: i32 = results[num_readers..].iter().sum();
+        assert_eq!(total_writes, (num_writers as i32) * ops_per_thread);
+    }
+
+    #[test]
+    fn test_lockfree_stress() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let list = Arc::new(new_test_list());
+        let num_writers = 8;
+        let ops_per_thread = 1000;
+
+        let mut handles = vec![];
+
+        for t in 0..num_writers {
+            let list_clone = Arc::clone(&list);
+            handles.push(thread::spawn(move || {
+                let mut writes = 0;
+                for i in 0..ops_per_thread {
+                    // Use overlapping keys to maximize contention
+                    let key_id = i % 100;
+                    let key = format!("key{}", key_id);
+                    let value = format!("t{}_v{}", t, i);
+
+                    if list_clone.put(key.as_bytes(), value.as_bytes(), 0).is_ok() {
+                        writes += 1;
+                    }
+                }
+                writes
+            }));
+        }
+
+        let total_writes: i32 = handles.into_iter().map(|h| h.join().unwrap()).sum();
+        assert_eq!(total_writes, (num_writers as i32) * ops_per_thread);
+
+        // Verify all keys exist
+        let mut keys_found = 0;
+        for i in 0..100 {
+            let key = format!("key{}", i);
+            if list.get(key.as_bytes()).unwrap().is_some() {
+                keys_found += 1;
+            }
+        }
+        assert_eq!(keys_found, 100);
+    }
+
+    #[test]
+    fn test_delete_existing_keys() {
+        let list = new_test_list();
+
+        // Insert 100 keys
+        for i in 0..100 {
+            let key = format!("key_{}", i);
+            let value = format!("value_{}", i);
+            list.put(key.as_bytes(), value.as_bytes(), 0).unwrap();
+        }
+        assert_eq!(list.count(), 100);
+
+        // Delete every other key
+        for i in (0..100).step_by(2) {
+            let key = format!("key_{}", i);
+            list.delete(key.as_bytes()).unwrap();
+        }
+
+        // Verify deleted keys return deleted flag
+        for i in 0..100 {
+            let key = format!("key_{}", i);
+            let (_, _, deleted) = list.get_full(key.as_bytes()).unwrap();
+            if i % 2 == 0 {
+                assert!(deleted, "key_{} should be deleted", i);
+            } else {
+                assert!(!deleted, "key_{} should not be deleted", i);
+            }
+        }
+    }
+
+    #[test]
+    fn test_delete_and_reinsert() {
+        let list = new_test_list();
+
+        list.put(b"key", b"value1", 0).unwrap();
+        assert_eq!(list.get(b"key").unwrap(), Some(b"value1".to_vec()));
+
+        list.delete(b"key").unwrap();
+        assert_eq!(list.get(b"key").unwrap(), None);
+
+        // Re-insert with new value
+        list.put(b"key", b"value2", 0).unwrap();
+        assert_eq!(list.get(b"key").unwrap(), Some(b"value2".to_vec()));
+    }
+
+    #[test]
+    fn test_version_chain_mvcc() {
+        let list = new_test_list();
+
+        // Insert with sequence numbers
+        list.put_with_seq(b"key", b"v1", 0, 1, false).unwrap();
+        list.put_with_seq(b"key", b"v2", 0, 2, false).unwrap();
+        list.put_with_seq(b"key", b"v3", 0, 3, false).unwrap();
+
+        // Get latest (seq=0 means latest)
+        let (value, _, _, seq) = list.get_with_seq(b"key", 0).unwrap();
+        assert_eq!(value, Some(b"v3".to_vec()));
+        assert_eq!(seq, 3);
+
+        // Get version at seq=2
+        let (value, _, _, seq) = list.get_with_seq(b"key", 2).unwrap();
+        assert_eq!(value, Some(b"v2".to_vec()));
+        assert_eq!(seq, 2);
+
+        // Get version at seq=1
+        let (value, _, _, seq) = list.get_with_seq(b"key", 1).unwrap();
+        assert_eq!(value, Some(b"v1".to_vec()));
+        assert_eq!(seq, 1);
+    }
+
+    #[test]
+    fn test_update_patterns() {
+        let list = new_test_list();
+
+        // Write version 1 for 50 keys
+        for i in 0..50 {
+            let key = format!("update_key_{}", i);
+            let value = format!("version_1_value_{}", i);
+            list.put(key.as_bytes(), value.as_bytes(), 0).unwrap();
+        }
+        assert_eq!(list.count(), 50);
+
+        // Update same keys multiple times
+        for version in 2..=5 {
+            for i in 0..50 {
+                let key = format!("update_key_{}", i);
+                let value = format!("version_{}_value_{}", version, i);
+                list.put(key.as_bytes(), value.as_bytes(), 0).unwrap();
+            }
+            // Count should stay at 50 (updates, not new inserts)
+            assert_eq!(list.count(), 50);
+        }
+
+        // Verify all keys return version 5
+        for i in 0..50 {
+            let key = format!("update_key_{}", i);
+            let expected = format!("version_5_value_{}", i);
+            assert_eq!(
+                list.get(key.as_bytes()).unwrap(),
+                Some(expected.into_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn test_reverse_comparator() {
+        use crate::comparator::reverse_memcmp;
+
+        // Create a skip list with reverse comparator
+        let reverse_comparator = Comparator::new("reverse", reverse_memcmp);
+        let list = SkipList::new(16, 0.5, reverse_comparator);
+
+        // Insert keys 0-9
+        for i in 0..10 {
+            let key = format!("key_{:03}", i);
+            let value = format!("value_{:03}", i);
+            list.put(key.as_bytes(), value.as_bytes(), 0).unwrap();
+        }
+
+        // Iterate forward - should get keys in reverse order (9, 8, 7, ..., 0)
+        let mut iter = SkipListIter::new(&list);
+        let mut expected = 9i32;
+
+        while iter.valid() {
+            let expected_key = format!("key_{:03}", expected);
+            assert_eq!(
+                iter.key(),
+                Some(expected_key.as_bytes() as &[u8]),
+                "Expected key_{:03}, got {:?}",
+                expected,
+                iter.key().map(|k| String::from_utf8_lossy(k))
+            );
+            expected -= 1;
+            iter.next();
+        }
+
+        assert_eq!(expected, -1); // Should have iterated through all 10 keys
+    }
+
+    #[test]
+    fn test_iter_get_with_seq() {
+        let list = new_test_list();
+
+        list.put_with_seq(b"key", b"value", 0, 42, false).unwrap();
+
+        let iter = SkipListIter::new(&list);
+        let (key, value, ttl, deleted, seq) = iter.get_with_seq().unwrap();
+
+        assert_eq!(key, b"key".to_vec());
+        assert_eq!(value, Some(b"value".to_vec()));
+        assert_eq!(ttl, 0);
+        assert!(!deleted);
+        assert_eq!(seq, 42);
     }
 }

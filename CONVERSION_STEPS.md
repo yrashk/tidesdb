@@ -66,7 +66,7 @@ Steps are sized to fit within context limits (~200K tokens). Estimates include r
 Phase 1:  Project Setup ............. [x]
 Phase 2:  Foundation ................ [x] [x] [x] [x] [x]
 Phase 3:  Storage ................... [x] [x]
-Phase 4:  Index Structures .......... [x] [ ] [ ]
+Phase 4:  Index Structures .......... [x] [x] [ ]
 Phase 5:  SSTable ................... [ ] [ ] [ ] [ ] [ ]
 Phase 6:  WAL & Recovery ............ [ ] [ ]
 Phase 7:  Transactions .............. [ ] [ ] [ ] [ ]
@@ -314,7 +314,7 @@ Phase 11: Integration & Polish ...... [ ] [ ] [ ] [ ]
 ---
 
 ### Step 4.1b: Skip List MVCC and Concurrency
-- [ ] **PENDING** | Est. ~35K tokens
+- [x] **DONE** | Est. ~35K tokens
 
 **Task:** Add MVCC version chains and concurrent tests.
 

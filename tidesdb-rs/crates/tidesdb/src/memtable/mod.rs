@@ -6,4 +6,4 @@
 
 pub mod skip_list;
 
-pub use skip_list::{SkipList, DEFAULT_MAX_LEVEL, DEFAULT_PROBABILITY};
+pub use skip_list::{SkipList, SkipListIter, DEFAULT_MAX_LEVEL, DEFAULT_PROBABILITY};
